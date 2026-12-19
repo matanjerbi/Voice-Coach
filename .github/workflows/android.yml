@@ -60,11 +60,16 @@ jobs:
           VERSION_NAME: 1.0.${{ github.run_number }}
         run: |
           chmod +x gradlew
-          if ! ./gradlew assembleRelease --no-daemon --stacktrace \
-              -Pandroid.injected.signing.store.file="$KEYSTORE_FILE" \
-              -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
-              -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
-              -Pandroid.injected.signing.key.password="$KEY_PASSWORD" > build.log 2>&1; then
+          ok=0
+          for attempt in 1 2 3; do
+            if ./gradlew assembleRelease --no-daemon --stacktrace \
+                -Pandroid.injected.signing.store.file="$KEYSTORE_FILE" \
+                -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
+                -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+                -Pandroid.injected.signing.key.password="$KEY_PASSWORD" > build.log 2>&1; then ok=1; break; fi
+            if grep -q "status code 429\|Could not GET\|Read timed out" build.log; then echo "Network hiccup, retrying ($attempt)…"; sleep 30; else break; fi
+          done
+          if [ "$ok" != 1 ]; then
             MSG=$( { sed -n '/What went wrong/,/\* Try/p' build.log | head -25; grep -n "Caused by\|Task :" build.log | head -40; } | sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')
             echo "::error title=Gradle failed::$MSG"
             tail -40 build.log
