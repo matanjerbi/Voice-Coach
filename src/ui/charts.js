@@ -196,3 +196,39 @@ export function drawMeter(canvas, value, { min, max, lo, hi, label }) {
     ctx.fillText(label ?? value.toFixed(1), x(value), h / 2 - 16);
   }
 }
+
+/**
+ * Live melody view: target (dashed, stretched over the sentence) + the user's pitch so far.
+ * pts: [[sec, stRel]], scale: seconds mapped to full width, cursor: current sec (or null).
+ */
+export function drawMelodyLive(canvas, target, pts, scale, cursor) {
+  const { ctx, w, h } = setupCanvas(canvas);
+  const y = (st) => h / 2 - (st / 12) * h;
+  const X = (frac) => 12 + frac * (w - 24);
+  ctx.strokeStyle = C.grid;
+  ctx.beginPath(); ctx.moveTo(0, h / 2); ctx.lineTo(w, h / 2); ctx.stroke();
+  ctx.setLineDash([8, 6]);
+  ctx.strokeStyle = 'rgba(245,185,66,0.9)'; ctx.lineWidth = 3;
+  ctx.beginPath();
+  target.forEach(([t, st], i) => (i ? ctx.lineTo(X(t), y(st)) : ctx.moveTo(X(t), y(st))));
+  ctx.stroke();
+  ctx.setLineDash([]);
+  if (cursor != null) {
+    ctx.strokeStyle = 'rgba(255,255,255,0.18)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(X(cursor / scale), 0); ctx.lineTo(X(cursor / scale), h); ctx.stroke();
+  }
+  ctx.strokeStyle = C.user; ctx.lineWidth = 3.5; ctx.lineCap = 'round';
+  ctx.beginPath();
+  let prev = null;
+  for (const [t, st] of pts) {
+    const px = X(t / scale), py = y(Math.max(-6, Math.min(6, st)));
+    if (prev !== null && t - prev < 0.12) ctx.lineTo(px, py); else ctx.moveTo(px, py);
+    prev = t;
+  }
+  ctx.stroke();
+  const last = pts[pts.length - 1];
+  if (last) {
+    ctx.fillStyle = C.user;
+    ctx.beginPath(); ctx.arc(X(last[0] / scale), y(Math.max(-6, Math.min(6, last[1]))), 6, 0, 7); ctx.fill();
+  }
+}

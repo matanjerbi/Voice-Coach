@@ -2,14 +2,15 @@
 import { EXERCISES, ENDING_SENTENCES, PACE_TEXTS, PAUSE_TEXTS, MELODY_ITEMS, TALK_PROMPTS, pick } from '../data/content.js';
 import { store, uid } from '../data/store.js';
 import { startListening } from '../session.js';
-import { LiveGraph, drawContours, drawMelody, drawMeter } from '../ui/charts.js';
+import { LiveGraph, drawContours, drawMelody, drawMeter, drawMelodyLive } from '../ui/charts.js';
+import { playMelody } from '../audio/tone.js';
 import { summarize } from '../analysis/score.js';
-import { hzToSt, mean, clamp } from '../audio/dsp.js';
+import { hzToSt, mean, clamp, median } from '../audio/dsp.js';
 import { $, header, toast, esc, rich, fmtTime } from '../ui/dom.js';
 import { lightPhrase, ring } from '../ui/report.js';
 import { keepAwake, tap } from '../native.js';
 import { zoneFor } from './practice.js';
-import { userContour, melodyScore } from '../analysis/melody.js';
+import { userContour, melodyScore, targetAt, expectedDur } from '../analysis/melody.js';
 import { MicMeter, micMeterHtml } from '../ui/micmeter.js';
 
 const stars = (score) => (score >= 90 ? 3 : score >= 75 ? 2 : score >= 60 ? 1 : 0);
@@ -302,35 +303,89 @@ const RUNNERS = {
     }
   },
 
-  // Imitate a target melody contour.
+  // Imitate a target melody contour, with live pitch drawn over the target.
   melody(ctx, area) {
     const items = MELODY_ITEMS;
+    const profile = store.getProfile();
     let i = 0, cur = [], busy = false;
     const scores = [];
+    // live state for the current sentence
+    let live = [], t0 = null, refSt = profile ? profile.medSt : null, warm = [], lastVoiced = 0;
+    let muteUntil = 0, raf = false;
     area.innerHTML = `
       <div class="dots" id="dots">${'<i></i>'.repeat(items.length)}</div>
       <section class="card sentence" id="sent"></section>
       <p class="center muted" id="hint"></p>
+      <button class="ghost" id="play">🔊 שמע איך זה צריך להישמע</button>
       <canvas id="cv" class="melody"></canvas>
-      <p class="legend center"><span class="y">- - - יעד</span> <span class="b">━ אתה</span></p>
+      <p class="legend center"><span class="y">- - - יעד</span> <span class="b">━ אתה (בזמן אמת)</span></p>
+      <div class="livehint" id="lh">&nbsp;</div>
       <p class="center" id="fb">&nbsp;</p>
       <button class="big" id="go">▶ התחל</button>
       <div class="btnrow hidden" id="ctl"><button class="big" id="next">בדוק ←</button><button class="ghost" id="stopx">סיים עכשיו</button></div>`;
+    const cv = $('#cv');
+    const exp = () => expectedDur(items[i]);
+    const redraw = () => {
+      if (raf) return;
+      raf = true;
+      requestAnimationFrame(() => {
+        raf = false;
+        if (busy) return;
+        const el = live.length ? live[live.length - 1][0] : 0;
+        drawMelodyLive(cv, items[i].target, live, Math.max(exp(), el + 0.15), t0 === null ? null : el);
+      });
+    };
+    const resetLive = () => { live = []; t0 = null; $('#lh').innerHTML = '&nbsp;'; };
     const show = () => {
       $('#sent').innerHTML = rich(items[i].text);
       $('#hint').textContent = items[i].hint;
-      requestAnimationFrame(() => drawMelody($('#cv'), items[i].target, null));
+      resetLive();
+      requestAnimationFrame(() => drawMelodyLive(cv, items[i].target, [], exp(), null));
     };
     show();
+    $('#play').onclick = () => {
+      const ref = refSt ?? hzToSt(120);
+      const d = playMelody(items[i].target, ref, exp());
+      muteUntil = performance.now() + (d + 0.4) * 1000;
+      cur = []; resetLive();
+    };
     const watcher = silenceWatcher(1.2, () => evaluate());
+
+    function onFrame(fr) {
+      if (performance.now() < muteUntil || busy) return;
+      watcher.frame(fr);
+      if (!fr.f0) return;
+      const st = hzToSt(fr.f0);
+      if (refSt === null) {           // no calibration: learn a reference from the first voiced frames
+        warm.push(st);
+        if (warm.length < 15) return;
+        refSt = median(warm);
+      }
+      if (t0 === null) t0 = fr.t;
+      // a long silence before speaking again = new attempt at the same sentence
+      if (live.length && fr.t - lastVoiced > 1.0 && !cur.length) { live = []; t0 = fr.t; }
+      lastVoiced = fr.t;
+      const el = fr.t - t0;
+      live.push([el, st - refSt]);
+      // live guidance: compare my recent pitch with where the target is now
+      const recent = live.slice(-4).map((p) => p[1]);
+      const mine = recent.reduce((a, b) => a + b, 0) / recent.length;
+      const frac = Math.min(1, el / Math.max(exp(), el + 0.15));
+      const want = targetAt(items[i].target, frac);
+      const diff = mine - want;
+      $('#lh').innerHTML = diff < -1.8 ? '<span class="bad">↑ תעלה</span>'
+        : diff > 1.8 ? '<span class="bad">↓ תוריד</span>' : '<span class="good">✓ בכיוון</span>';
+      redraw();
+    }
+
     $('#go').onclick = async () => {
       if (!(await listen(ctx, {
-        onFrame: (fr) => watcher.frame(fr),
-        onPhrase: (p) => { cur.push(p); watcher.arm(); },
+        onFrame,
+        onPhrase: (p) => { if (performance.now() < muteUntil || busy) return; cur.push(p); watcher.arm(); },
       }))) return;
       $('#go').classList.add('hidden');
       $('#ctl').classList.remove('hidden');
-      $('#fb').textContent = 'קרא את המשפט…';
+      $('#fb').textContent = 'קרא את המשפט ועקוב אחרי הקו…';
     };
     $('#next').onclick = () => { ctx.session && ctx.session.flush(); setTimeout(() => evaluate(true), 30); };
     $('#stopx').onclick = () => (scores.length ? finish(ctx, mean(scores)) : abort(ctx));
@@ -347,12 +402,21 @@ const RUNNERS = {
       const user = userContour(cur);
       const sc = melodyScore(items[i].target, user);
       scores.push(sc);
-      drawMelody($('#cv'), items[i].target, user);
+      busy = true;
+      drawMelody(cv, items[i].target, user);
+      $('#lh').innerHTML = '&nbsp;';
       $('#dots').children[i].className = sc >= 70 ? 'ok' : sc >= 45 ? 'meh' : 'bad';
       $('#fb').innerHTML = sc >= 70 ? `<span class="good">התאמה ${sc}%, מעולה</span>`
         : sc >= 45 ? `<span class="mid">התאמה ${sc}%. תדגיש יותר את המילה המודגשת</span>`
-          : `<span class="bad">התאמה ${sc}%. תקשיב לקו: שיא ואז ירידה</span>`;
+          : `<span class="bad">התאמה ${sc}%. תלחץ 🔊, תקשיב ותנסה שוב</span>`;
       tap();
+      if (sc < 45) {
+        // weak attempt: offer a retry of the same sentence instead of moving on
+        $('#fb').innerHTML += '<div class="btnrow" style="margin-top:8px"><button class="ghost" id="retry">↻ נסה שוב את המשפט</button><button class="ghost" id="skip">הבא ←</button></div>';
+        $('#retry').onclick = () => { scores.pop(); $('#dots').children[i].className = ''; cur = []; busy = false; show(); $('#fb').innerHTML = '&nbsp;'; };
+        $('#skip').onclick = () => advance(0);
+        return;
+      }
       advance(2600);
     }
     function advance(ms) {

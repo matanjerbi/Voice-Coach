@@ -34,5 +34,21 @@ export function melodyScore(target, user) {
   }
   const r = num / Math.sqrt(da * db || 1);
   const endFall = mean(b.slice(-3)) < mean(b) - 1.2;
-  return Math.round(clamp(r, 0, 1) * 80 + (endFall ? 20 : 0));
+  // real speech rarely correlates perfectly; r≈0.8 already sounds right
+  return Math.round(clamp((r - 0.1) / 0.7, 0, 1) * 80 + (endFall ? 20 : 0));
 }
+
+/** Target value (st) at fraction x of the sentence. */
+export function targetAt(target, x) {
+  if (x <= target[0][0]) return target[0][1];
+  for (let i = 1; i < target.length; i++) {
+    if (x <= target[i][0]) {
+      const [a, va] = target[i - 1], [b, vb] = target[i];
+      return va + ((vb - va) * (x - a)) / Math.max(1e-6, b - a);
+    }
+  }
+  return target[target.length - 1][1];
+}
+
+/** Expected spoken duration (s) of a melody item at a calm, deliberate pace. */
+export const expectedDur = (item) => item.syl / 4.3 + (item.pauses || 0) * 0.4;
