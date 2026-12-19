@@ -1,0 +1,412 @@
+// Guided exercises: list + a runner per exercise kind.
+import { EXERCISES, ENDING_SENTENCES, PACE_TEXTS, PAUSE_TEXTS, MELODY_ITEMS, TALK_PROMPTS, pick } from '../data/content.js';
+import { store, uid } from '../data/store.js';
+import { startListening } from '../session.js';
+import { LiveGraph, drawContours, drawMelody, drawMeter } from '../ui/charts.js';
+import { summarize } from '../analysis/score.js';
+import { hzToSt, median, mean, clamp } from '../audio/dsp.js';
+import { $, header, toast, esc, rich, fmtTime } from '../ui/dom.js';
+import { lightPhrase, ring } from '../ui/report.js';
+import { keepAwake, tap } from '../native.js';
+import { zoneFor } from './practice.js';
+import { userContour, melodyScore } from '../analysis/melody.js';
+
+const stars = (score) => (score >= 90 ? 3 : score >= 75 ? 2 : score >= 60 ? 1 : 0);
+const starStr = (n) => '★'.repeat(n) + '☆'.repeat(3 - n);
+const shuffle = (a) => [...a].sort(() => Math.random() - 0.5);
+
+export function renderList(root) {
+  const stats = store.getExerciseStats();
+  root.innerHTML = `${header('תרגילים')}
+  <div class="list">${EXERCISES.map((e) => {
+    const s = stats[e.id];
+    return `<a class="card ex" href="#ex/${e.id}">
+      <span class="exicon">${e.icon}</span>
+      <div><b>${esc(e.title)}</b><small>${esc(e.desc)}</small></div>
+      <span class="stars">${s ? starStr(stars(s.best)) : '☆☆☆'}</span></a>`;
+  }).join('')}</div>`;
+}
+
+export function renderRunner(root, { id }, nav) {
+  const ex = EXERCISES.find((e) => e.id === id);
+  if (!ex) return nav('#exercises');
+  const ctx = { root, ex, nav, session: null, cleanup: [] };
+  root.innerHTML = `${header(ex.title, '#exercises')}
+    <section class="card"><p>${esc(ex.desc)}</p></section>
+    <div id="area"></div>`;
+  const runner = RUNNERS[ex.kind];
+  runner(ctx, $('#area', root));
+  return () => {
+    keepAwake(false);
+    ctx.cleanup.forEach((f) => f());
+    ctx.session && ctx.session.stop();
+  };
+}
+
+async function listen(ctx, handlers) {
+  try {
+    ctx.session = await startListening(handlers);
+    keepAwake(true);
+    return true;
+  } catch (e) {
+    toast(e.message, 4000);
+    return false;
+  }
+}
+
+async function finish(ctx, score, detailHtml = '', extra = {}) {
+  if (ctx.session) {
+    const s = ctx.session;
+    ctx.session = null;
+    await s.stop();
+  }
+  keepAwake(false);
+  score = Math.round(clamp(score, 0, 100));
+  const prev = store.getExerciseStats()[ctx.ex.id]?.best ?? 0;
+  store.recordExercise(ctx.ex.id, score);
+  const sid = uid();
+  store.addSession({ id: sid, date: Date.now(), type: 'exercise', title: ctx.ex.title, score, ...extra });
+  const area = $('#area', ctx.root);
+  area.innerHTML = `
+    <section class="card center">${ring(score, 'ציון')}
+      <div class="bigstars">${starStr(stars(score))}</div>
+      ${score > prev && prev > 0 ? '<p class="good">🏆 שיא אישי חדש!</p>' : ''}
+    </section>
+    ${detailHtml}
+    <div class="btnrow">
+      ${extra.summary ? `<a class="big" href="#session/${sid}">ניתוח מלא</a>` : `<button class="big" id="again">↻ שוב</button>`}
+      <a class="ghost" href="#exercises">לתרגילים</a>
+    </div>`;
+  const again = $('#again', area);
+  if (again) again.onclick = () => ctx.nav('#ex/' + ctx.ex.id, true);
+}
+
+/** Detect "user finished speaking": silence for `sec` after at least one phrase. */
+function silenceWatcher(sec, cb) {
+  let lastSpeech = 0, armed = false, now = 0;
+  return {
+    frame(fr) {
+      now = fr.t;
+      if (fr.speech) lastSpeech = fr.t;
+      if (armed && now - lastSpeech > sec) {
+        armed = false;
+        cb();
+      }
+    },
+    arm() { armed = true; },
+    disarm() { armed = false; },
+  };
+}
+
+// ---------------------------------------------------------------------------
+const RUNNERS = {
+  // Steady humming inside the low comfortable band.
+  hum(ctx, area) {
+    const profile = store.getProfile();
+    const center = profile ? profile.medSt - 2 : hzToSt(105);
+    const band = [center - 2.5, center + 2.5];
+    const { reps, seconds } = ctx.ex;
+    area.innerHTML = `
+      <canvas id="live" class="live"></canvas>
+      <div class="bigcount" id="cnt">${seconds}</div>
+      <p class="center" id="msg">תכניס את הקו הצהוב לפס הירוק ותחזיק אותו שם</p>
+      <div class="dots" id="dots">${'<i></i>'.repeat(reps)}</div>
+      <button class="big" id="go">▶ התחל</button>`;
+    const graph = new LiveGraph($('#live'), { centerSt: center, band, windowSec: 5 });
+    graph.draw();
+    let rep = 0, state = 'wait', repFrames = [], repStart = 0, restUntil = 0;
+    const scores = [];
+    $('#go').onclick = async () => {
+      if (!(await listen(ctx, { onFrame }))) return;
+      $('#go').remove();
+      graph.start();
+      ctx.cleanup.push(() => graph.stop());
+    };
+    function onFrame(fr) {
+      graph.push(fr);
+      if (state === 'wait' && fr.f0 && fr.t > restUntil) {
+        state = 'hum'; repStart = fr.t; repFrames = [];
+        $('#msg').textContent = 'תחזיק… יציב ונמוך';
+      }
+      if (state === 'hum') {
+        repFrames.push(fr);
+        const left = seconds - (fr.t - repStart);
+        $('#cnt').textContent = Math.max(0, Math.ceil(left));
+        if (left <= 0) {
+          const sts = repFrames.filter((f) => f.f0).map((f) => hzToSt(f.f0));
+          const inBand = sts.filter((s) => s >= band[0] && s <= band[1]).length / repFrames.length;
+          const sd = Math.sqrt(mean(sts.map((s) => (s - mean(sts)) ** 2)));
+          const sc = clamp(inBand * 100 * (sd < 1 ? 1 : clamp(1.5 - sd / 2, 0.4, 1)), 0, 100);
+          scores.push(sc);
+          $('#dots').children[rep].className = sc >= 70 ? 'ok' : 'meh';
+          rep++;
+          tap();
+          if (rep >= reps) {
+            state = 'done';
+            graph.stop();
+            finish(ctx, mean(scores), `<section class="card"><p>${scores.map((s, i) => `חזרה ${i + 1}: <b>${Math.round(s)}</b>`).join(' · ')}</p>
+              <p class="muted small">ציון גבוה = הרבה זמן בתוך האזור הנמוך, בטון יציב.</p></section>`);
+          } else {
+            state = 'wait'; restUntil = fr.t + 1.5;
+            $('#msg').textContent = 'נשום… ושוב';
+            $('#cnt').textContent = seconds;
+          }
+        }
+      }
+    }
+  },
+
+  // Long steady "sss" exhale.
+  breath(ctx, area) {
+    const st = store.getExerciseStats()[ctx.ex.id];
+    const level = st?.level ?? 0;
+    const target = ctx.ex.levels[level];
+    area.innerHTML = `
+      <p class="center">שלב ${level + 1}: יעד <b>${target}</b> שניות</p>
+      <div class="bigcount" id="cnt">0.0</div>
+      <div class="progress"><i id="pg"></i></div>
+      <p class="center muted" id="msg">תלחץ התחל, תשאף עמוק מהבטן ותתחיל "ססססס"</p>
+      <button class="big" id="go">▶ התחל</button>`;
+    let floor = null, runStart = null, lastNoise = 0, done = false;
+    $('#go').onclick = async () => {
+      if (!(await listen(ctx, { vadMargin: 6, onFrame }))) return;
+      $('#go').remove();
+    };
+    function onFrame(fr) {
+      if (done) return;
+      if (floor === null) { floor = fr.floor; return; }
+      const noisy = fr.db > floor + 6 && !fr.f0;
+      if (noisy) {
+        if (runStart === null) { runStart = fr.t; $('#msg').textContent = 'תמשיך… אחיד ושקט'; }
+        lastNoise = fr.t;
+      }
+      if (runStart !== null) {
+        const dur = lastNoise - runStart;
+        $('#cnt').textContent = dur.toFixed(1);
+        $('#pg').style.width = Math.min(100, (dur / target) * 100) + '%';
+        if (fr.t - lastNoise > 0.35) {
+          if (dur < 2) { runStart = null; return; }
+          done = true;
+          const score = Math.min(100, (dur / target) * 100);
+          let msg = `החזקת <b>${dur.toFixed(1)}</b> שניות.`;
+          if (dur >= target && level < ctx.ex.levels.length - 1) {
+            store.setExerciseLevel(ctx.ex.id, level + 1);
+            msg += ` 🎉 עלית לשלב ${level + 2} (${ctx.ex.levels[level + 1]} שניות)!`;
+          }
+          finish(ctx, score, `<section class="card"><p>${msg}</p><p class="muted small">שליטה בנשיפה היא הבסיס לקול יציב שלא נחלש בסוף משפט.</p></section>`);
+        }
+      }
+    }
+  },
+
+  // Statements that must end with a fall.
+  endings(ctx, area) {
+    const items = shuffle(ENDING_SENTENCES).slice(0, ctx.ex.count);
+    let i = 0, cur = [], results = [];
+    area.innerHTML = `
+      <div class="dots" id="dots">${'<i></i>'.repeat(items.length)}</div>
+      <section class="card sentence" id="sent">${esc(items[0])}</section>
+      <canvas id="cv" class="contours"></canvas>
+      <p class="center" id="fb">תלחץ התחל ותקרא את המשפט</p>
+      <div class="btnrow"><button class="big" id="go">▶ התחל</button><button class="ghost hidden" id="next">הבא ←</button></div>`;
+    const watcher = silenceWatcher(1.3, () => evaluate());
+    $('#go').onclick = async () => {
+      if (!(await listen(ctx, {
+        onFrame: (fr) => watcher.frame(fr),
+        onPhrase: (p) => { cur.push(p); watcher.arm(); drawContours($('#cv'), cur); },
+      }))) return;
+      $('#go').classList.add('hidden');
+      $('#next').classList.remove('hidden');
+      $('#fb').textContent = 'קרא בקול…';
+    };
+    $('#next').onclick = () => evaluate();
+    let busy = false;
+    function evaluate() {
+      if (busy || !cur.length) return;
+      busy = true;
+      watcher.disarm();
+      const last = cur[cur.length - 1];
+      const sc = last.ending === 'falling' ? 100 : last.ending === 'flat' ? 50 : 0;
+      results.push({ text: items[i], ending: last.ending, delta: last.delta, sc });
+      $('#dots').children[i].className = sc === 100 ? 'ok' : sc ? 'meh' : 'bad';
+      $('#fb').innerHTML = last.ending === 'falling'
+        ? `<span class="good">↘ מצוין! ירדת ${Math.abs(last.delta).toFixed(1)} חצאי טונים</span>`
+        : last.ending === 'rising'
+          ? '<span class="bad">↗ זה נשמע כמו שאלה. תוריד את המילה האחרונה</span>'
+          : '<span class="mid">→ שטוח. תוריד עוד את המילה האחרונה</span>';
+      tap();
+      setTimeout(() => {
+        if (!area.isConnected) return;
+        i++;
+        cur = [];
+        busy = false;
+        if (i >= items.length) {
+          finish(ctx, mean(results.map((r) => r.sc)), `<section class="card"><ul class="reslist">${results.map((r) =>
+            `<li><span class="${r.ending === 'falling' ? 'good' : r.ending === 'rising' ? 'bad' : 'mid'}">${r.ending === 'falling' ? '↘' : r.ending === 'rising' ? '↗' : '→'}</span> ${esc(r.text)}</li>`).join('')}</ul></section>`);
+        } else {
+          $('#sent').textContent = items[i];
+          $('#fb').textContent = 'המשפט הבא…';
+          drawContours($('#cv'), []);
+        }
+      }, 1700);
+    }
+  },
+
+  // Imitate a target melody contour.
+  melody(ctx, area) {
+    const items = MELODY_ITEMS;
+    let i = 0, cur = [], scores = [];
+    area.innerHTML = `
+      <div class="dots" id="dots">${'<i></i>'.repeat(items.length)}</div>
+      <section class="card sentence" id="sent"></section>
+      <p class="center muted" id="hint"></p>
+      <canvas id="cv" class="melody"></canvas>
+      <p class="legend center"><span class="y">- - - יעד</span> <span class="b">━ אתה</span></p>
+      <p class="center" id="fb">&nbsp;</p>
+      <div class="btnrow"><button class="big" id="go">▶ התחל</button><button class="ghost hidden" id="next">בדוק ←</button></div>`;
+    const show = () => {
+      $('#sent').innerHTML = rich(items[i].text);
+      $('#hint').textContent = items[i].hint;
+      requestAnimationFrame(() => drawMelody($('#cv'), items[i].target, null));
+    };
+    show();
+    const watcher = silenceWatcher(1.3, () => evaluate());
+    $('#go').onclick = async () => {
+      if (!(await listen(ctx, {
+        onFrame: (fr) => watcher.frame(fr),
+        onPhrase: (p) => { cur.push(p); watcher.arm(); },
+      }))) return;
+      $('#go').classList.add('hidden');
+      $('#next').classList.remove('hidden');
+      $('#fb').textContent = 'קרא את המשפט…';
+    };
+    $('#next').onclick = () => evaluate();
+    let busy = false;
+    function evaluate() {
+      if (busy || !cur.length) return;
+      busy = true;
+      watcher.disarm();
+      const user = userContour(cur);
+      const sc = melodyScore(items[i].target, user);
+      scores.push(sc);
+      drawMelody($('#cv'), items[i].target, user);
+      $('#dots').children[i].className = sc >= 70 ? 'ok' : sc >= 45 ? 'meh' : 'bad';
+      $('#fb').innerHTML = sc >= 70 ? `<span class="good">התאמה ${sc}%, מעולה</span>`
+        : sc >= 45 ? `<span class="mid">התאמה ${sc}%. תדגיש יותר את המילה המודגשת</span>`
+          : `<span class="bad">התאמה ${sc}%. תקשיב לקו: שיא ואז ירידה</span>`;
+      tap();
+      setTimeout(() => {
+        if (!area.isConnected) return;
+        i++; cur = []; busy = false;
+        if (i >= items.length) finish(ctx, mean(scores));
+        else { show(); $('#fb').innerHTML = '&nbsp;'; }
+      }, 2600);
+    }
+  },
+
+  // Read a paragraph at a controlled pace.
+  pace(ctx, area) {
+    const text = pick(PACE_TEXTS);
+    const phrases = [], pauses = [];
+    area.innerHTML = `
+      <section class="card readtext">${esc(text)}</section>
+      <canvas id="meter" class="meter"></canvas>
+      <p class="center muted">הברות בשנייה. היעד הוא האזור הירוק.</p>
+      <button class="big" id="go">▶ התחל</button>`;
+    const meter = $('#meter');
+    requestAnimationFrame(() => drawMeter(meter, null, { min: 2, max: 7, lo: 3.8, hi: 5 }));
+    $('#go').onclick = async () => {
+      if (ctx.session) {
+        const s = summarize(phrases, pauses, store.getProfile());
+        if (!s) { toast('לא זוהה דיבור'); return; }
+        return finish(ctx, s.sub.pace * 0.75 + s.sub.steadiness * 0.25,
+          `<section class="card"><p>הקצב הממוצע שלך: <b>${s.metrics.rate.toFixed(1)}</b> הברות בשנייה (יעד: 3.8–5).</p></section>`);
+      }
+      if (!(await listen(ctx, {
+        onPause: (s) => pauses.push(s),
+        onPhrase: (p) => {
+          phrases.push(p);
+          const recent = phrases.slice(-3);
+          const r = recent.reduce((a, x) => a + x.syll, 0) / recent.reduce((a, x) => a + x.dur, 0);
+          drawMeter(meter, r, { min: 2, max: 7, lo: 3.8, hi: 5 });
+        },
+      }))) return;
+      $('#go').textContent = '■ סיימתי';
+      $('#go').classList.add('stop');
+    };
+  },
+
+  // Deliberate pauses at marked points.
+  pauses(ctx, area) {
+    const text = pick(PAUSE_TEXTS);
+    const markers = (text.match(/‖/g) || []).length;
+    const pauses = [], phrases = [];
+    area.innerHTML = `
+      <section class="card readtext">${esc(text).replace(/‖/g, '<span class="pmark">‖</span>')}</section>
+      <p class="center">הפסקות טובות: <b id="pc">0</b> / ${markers}</p>
+      <button class="big" id="go">▶ התחל</button>`;
+    $('#go').onclick = async () => {
+      if (ctx.session) {
+        const good = pauses.filter((s) => s >= 0.45 && s <= 2.2).length;
+        const fillers = phrases.reduce((a, p) => a + p.fillers, 0);
+        const score = Math.min(1, good / markers) * 100 - fillers * 8 - Math.max(0, good - markers - 2) * 5;
+        return finish(ctx, score, `<section class="card"><p>עשית <b>${good}</b> הפסקות מכוונות מתוך ${markers}${fillers ? `, ו-${fillers} "אממ"` : ''}.</p>
+          <p class="muted small">הפסקה טובה היא באורך חצי שנייה עד שתי שניות, שקטה לגמרי.</p></section>`);
+      }
+      if (!(await listen(ctx, {
+        onPhrase: (p) => phrases.push(p),
+        onPause: (s) => {
+          pauses.push(s);
+          $('#pc').textContent = pauses.filter((x) => x >= 0.45 && x <= 2.2).length;
+        },
+      }))) return;
+      $('#go').textContent = '■ סיימתי';
+      $('#go').classList.add('stop');
+    };
+  },
+
+  // One minute of free talk with full analysis.
+  talk(ctx, area) {
+    const prompt = pick(TALK_PROMPTS);
+    const profile = store.getProfile();
+    const zone = zoneFor(profile);
+    const phrases = [], pauses = [];
+    area.innerHTML = `
+      <section class="card sentence">${esc(prompt)}</section>
+      <canvas id="live" class="live"></canvas>
+      <div class="bigcount" id="cnt">${fmtTime(ctx.ex.seconds)}</div>
+      <button class="big" id="go">▶ התחל</button>`;
+    const graph = new LiveGraph($('#live'), { centerSt: zone.center, band: zone.band });
+    graph.draw();
+    let timer = null;
+    ctx.cleanup.push(() => { clearInterval(timer); graph.stop(); });
+    const end = async () => {
+      clearInterval(timer);
+      graph.stop();
+      const s = summarize(phrases, pauses, profile);
+      if (!s) {
+        await ctx.session?.stop(); ctx.session = null;
+        toast('לא זוהה מספיק דיבור'); return ctx.nav('#exercises');
+      }
+      finish(ctx, s.authority, '', { summary: s, phrases: phrases.map(lightPhrase), duration: ctx.ex.seconds, prompt });
+    };
+    $('#go').onclick = async () => {
+      if (ctx.session) return end();
+      if (!(await listen(ctx, {
+        onFrame: (fr) => graph.push(fr),
+        onPause: (s) => pauses.push(s),
+        onPhrase: (p) => { phrases.push(p); graph.mark(p.end, p.ending); },
+      }))) return;
+      graph.start();
+      const t0 = Date.now();
+      timer = setInterval(() => {
+        const left = ctx.ex.seconds - (Date.now() - t0) / 1000;
+        $('#cnt').textContent = fmtTime(left);
+        if (left <= 0) end();
+      }, 250);
+      $('#go').textContent = '■ סיים מוקדם';
+      $('#go').classList.add('stop');
+    };
+  },
+};
+

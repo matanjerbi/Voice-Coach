@@ -1,0 +1,83 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install, test & build web app
+        run: |
+          npm ci
+          npm test
+          APP_VERSION="1.0.${{ github.run_number }}" npm run build
+          npx cap sync android
+
+      - name: Prepare signing key
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            echo "KEYSTORE_PASSWORD=$KS_PASS" >> $GITHUB_ENV
+            echo "KEY_PASSWORD=$KS_PASS" >> $GITHUB_ENV
+            echo "KEY_ALIAS=$KS_ALIAS" >> $GITHUB_ENV
+          else
+            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret - signing with a temporary key (updates will need reinstall)"
+            P=$(openssl rand -hex 16)
+            keytool -genkeypair -keystore "$RUNNER_TEMP/release.keystore" -alias temp -keyalg RSA -keysize 2048 -validity 10000 -storepass "$P" -keypass "$P" -dname "CN=Voice Coach"
+            echo "::add-mask::$P"
+            echo "KEYSTORE_PASSWORD=$P" >> $GITHUB_ENV
+            echo "KEY_PASSWORD=$P" >> $GITHUB_ENV
+            echo "KEY_ALIAS=temp" >> $GITHUB_ENV
+          fi
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> $GITHUB_ENV
+
+      - name: Build release APK
+        working-directory: android
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+          VERSION_NAME: 1.0.${{ github.run_number }}
+        run: |
+          chmod +x gradlew
+          if ! ./gradlew assembleRelease --no-daemon --stacktrace \
+              -Pandroid.injected.signing.store.file="$KEYSTORE_FILE" \
+              -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
+              -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+              -Pandroid.injected.signing.key.password="$KEY_PASSWORD" > build.log 2>&1; then
+            MSG=$( { sed -n '/What went wrong/,/\* Try/p' build.log | head -25; grep -n "Caused by\|Task :" build.log | head -40; } | sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')
+            echo "::error title=Gradle failed::$MSG"
+            tail -40 build.log
+            exit 1
+          fi
+          cp app/build/outputs/apk/release/app-release.apk ../VoiceCoach.apk
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: קול סמכותי 1.0.${{ github.run_number }}
+          body: |
+            להתקנה: תוריד את VoiceCoach.apk בטלפון ותפתח אותו. בפעם הראשונה תאשר גישה למיקרופון.
+          files: VoiceCoach.apk
+          make_latest: true

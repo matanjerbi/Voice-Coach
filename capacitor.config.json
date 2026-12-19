@@ -1,0 +1,6 @@
+{
+  "appId": "com.matanjerbi.voicecoach",
+  "appName": "קול סמכותי",
+  "webDir": "dist",
+  "android": { "backgroundColor": "#0d0f14" }
+}
