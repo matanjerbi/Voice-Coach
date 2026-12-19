@@ -62,13 +62,12 @@ jobs:
             echo "KEY_PASSWORD=$KS_PASS" >> $GITHUB_ENV
             echo "KEY_ALIAS=$KS_ALIAS" >> $GITHUB_ENV
           else
-            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret - signing with a temporary key (updates will need reinstall)"
-            P=$(openssl rand -hex 16)
-            keytool -genkeypair -keystore "$RUNNER_TEMP/release.keystore" -alias temp -keyalg RSA -keysize 2048 -validity 10000 -storepass "$P" -keypass "$P" -dname "CN=Voice Coach"
-            echo "::add-mask::$P"
-            echo "KEYSTORE_PASSWORD=$P" >> $GITHUB_ENV
-            echo "KEY_PASSWORD=$P" >> $GITHUB_ENV
-            echo "KEY_ALIAS=temp" >> $GITHUB_ENV
+            # Permanent key kept in the repo, so every new APK installs as an update over the old one.
+            cp signing/voicecoach.keystore "$RUNNER_TEMP/release.keystore"
+            source signing/signing.env
+            echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> $GITHUB_ENV
+            echo "KEY_PASSWORD=$KEYSTORE_PASSWORD" >> $GITHUB_ENV
+            echo "KEY_ALIAS=$KEY_ALIAS" >> $GITHUB_ENV
           fi
           echo "KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> $GITHUB_ENV
 
@@ -102,6 +101,6 @@ jobs:
           tag_name: v1.0.${{ github.run_number }}
           name: קול סמכותי 1.0.${{ github.run_number }}
           body: |
-            להתקנה: תוריד את VoiceCoach.apk בטלפון ותפתח אותו. בפעם הראשונה תאשר גישה למיקרופון.
+            להתקנה: תוריד את VoiceCoach.apk בטלפון ותפתח אותו. מגרסה 1.0.6 ואילך כל גרסה חדשה מתעדכנת מעל הקודמת, וההתקדמות נשמרת.
           files: VoiceCoach.apk
           make_latest: true
