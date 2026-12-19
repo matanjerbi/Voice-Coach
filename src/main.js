@@ -6,6 +6,7 @@ import * as calibrate from './screens/calibrate.js';
 import * as exercises from './screens/exercises.js';
 import * as historyScreen from './screens/history.js';
 import * as settings from './screens/settings.js';
+import * as mictest from './screens/mictest.js';
 import { onBackButton, exitApp } from './native.js';
 
 const routes = [
@@ -18,6 +19,7 @@ const routes = [
   [/^#history$/, historyScreen.renderList],
   [/^#session\/(?<id>\w+)$/, historyScreen.renderSession],
   [/^#settings$/, settings.render],
+  [/^#mictest$/, mictest.render],
 ];
 
 const root = document.getElementById('app');

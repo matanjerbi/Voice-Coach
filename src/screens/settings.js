@@ -23,6 +23,7 @@ export function render(root, _p, nav) {
     ${profile ? `<p class="muted small">כיול מ-${new Date(profile.created).toLocaleDateString('he-IL')} · טון בית ${Math.round(profile.medHz)}Hz · טווח ${Math.round(stToHz(profile.p10St))}–${Math.round(stToHz(profile.p90St))}Hz</p>` : ''}
     <a class="ghost" href="#calibrate">${profile ? 'כיול מחדש' : 'כיול קול'}</a>
   </section>
+  <a class="card banner" href="#mictest"><b>🎙️ בדיקת מיקרופון</b><small>תראה בדיוק מה האפליקציה שומעת</small></a>
   <section class="card"><h3>רגישות מיקרופון</h3>
     <input type="range" id="vad" min="6" max="16" step="1" value="${s.vadMargin}">
     <div class="kv small"><span>רגיש (חדר שקט)</span><span>פחות רגיש (רעש רקע)</span></div>

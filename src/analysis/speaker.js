@@ -22,7 +22,8 @@ export function distance(mf, model) {
 /** Build a profile from calibration phrases (all spoken by the user). */
 export function buildProfile(phrases) {
   const ok = phrases.filter((p) => p.mfccStats.n > 4);
-  if (ok.length < 3) throw new Error('צריך עוד דיבור כדי ללמוד את הקול שלך');
+  const frames = ok.reduce((a, p) => a + p.mfccStats.n, 0);
+  if (!ok.length || frames < 120) throw new Error('צריך עוד דיבור כדי ללמוד את הקול שלך. תקרא את כל הטקסט ונסה שוב.');
   let stats = null;
   for (const p of ok) stats = mergeStats(stats, p.mfccStats);
   const model = statsToModel(stats);

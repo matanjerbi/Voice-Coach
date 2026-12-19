@@ -109,5 +109,22 @@ const inverse = run(concat([silence(0.5), voice({ dur: 2.2, f0: (x) => 120 * 2 *
 const ms1 = melodyScore(tgt, userContour(follow)), ms2 = melodyScore(tgt, userContour(inverse));
 check('melody match high / inverse low', ms1 >= 75 && ms2 <= 30, `match=${ms1} inverse=${ms2}`);
 
+// 7. Robustness: breathy, jittery, quiet "phone-mic" voice in room noise
+function roughVoice(dur, f0base, amp) {
+  const v = voice({ dur, f0: (x) => f0base * (1 + 0.03 * Math.sin(x * 37) + 0.02 * Math.sin(x * 91)), amp });
+  for (let i = 0; i < v.length; i++) v[i] = v[i] * (1 + 0.25 * rnd()) + amp * 0.012 * rnd();
+  return v;
+}
+for (const amp of [0.25, 0.03]) {
+  const sig = concat([silence(0.8), roughVoice(2.5, 110, amp), silence(0.6), roughVoice(2.0, 120, amp), silence(0.6)]);
+  for (let i = 0; i < sig.length; i++) sig[i] += 0.003 * rnd(); // room noise
+  let fr = 0, vo = 0;
+  const ph = [];
+  const a = new Analyzer({ hopSec: 1024 / SR, onFrame: (f) => { if (f.speech) { fr++; if (f.f0) vo++; } }, onPhrase: (p) => ph.push(p) });
+  for (let i = 0; i + 2048 <= sig.length; i += 1024) a.process(sig.subarray(i, i + 2048), SR);
+  a.flush();
+  check(`rough voice amp=${amp}: voiced & phrases`, fr > 0 && vo / fr > 0.6 && ph.length === 2, `speech=${fr} voiced=${(vo / Math.max(1, fr) * 100).toFixed(0)}% phrases=${ph.length} f0=${ph.map((p) => p.medHz.toFixed(0))}`);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

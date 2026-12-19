@@ -7,6 +7,7 @@ import { $, header, toast, fmtTime } from '../ui/dom.js';
 import { lightPhrase } from '../ui/report.js';
 import { hzToSt } from '../audio/dsp.js';
 import { hapticCue, keepAwake } from '../native.js';
+import { MicMeter, micMeterHtml } from '../ui/micmeter.js';
 
 export const CUE_TEXT = {
   rising: '↗ זה נשמע כמו שאלה. תוריד את הסוף',
@@ -34,6 +35,7 @@ export function render(root, _p, nav) {
     ${profile ? 'והפס הירוק הוא האזור הסמכותי שלך.' : 'ואחרי כיול קול יופיע גם האזור הסמכותי שלך.'}
     בסוף כל משפט יופיע חץ: ↘ ירוק הוא סוף החלטי, ↗ אדום נשמע כמו שאלה.</p>
   </section>
+  ${micMeterHtml()}
   <canvas id="live" class="live"></canvas>
   <div class="cue" id="cue">&nbsp;</div>
   <div class="row3 livestats">
@@ -47,6 +49,7 @@ export function render(root, _p, nav) {
   const zone = zoneFor(profile);
   graph = new LiveGraph($('#live'), { centerSt: zone.center, band: zone.band });
   graph.draw();
+  const meter = new MicMeter($('#mm'));
   const cueEl = $('#cue');
   const showCue = (k) => {
     cueEl.textContent = CUE_TEXT[k];
@@ -57,7 +60,7 @@ export function render(root, _p, nav) {
     try {
       session = await startListening({
         record: $('#rec').checked,
-        onFrame: (fr) => graph.push(fr),
+        onFrame: (fr) => { graph.push(fr); meter.frame(fr); },
         onPause: (s) => pauses.push(s),
         onPhrase: (p) => {
           phrases.push(p);
@@ -78,6 +81,7 @@ export function render(root, _p, nav) {
       return;
     }
     keepAwake(true);
+    meter.on();
     graph.start();
     const t0 = Date.now();
     timer = setInterval(() => ($('#tm').textContent = fmtTime((Date.now() - t0) / 1000)), 500);

@@ -62,7 +62,7 @@ export class Analyzer {
       coeffs = mfcc(data, dsr);
     }
 
-    const fr = { t, db, f0, speech, floor: this.floor, mfcc: coeffs };
+    const fr = { t, db, f0, speech, floor: this.floor, margin: this.vadMargin, mfcc: coeffs };
     this.onFrame && this.onFrame(fr);
 
     if (speech) {

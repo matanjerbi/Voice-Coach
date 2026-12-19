@@ -3,17 +3,42 @@
 
 export const TARGET_SR = 12000;
 
-/** Average-and-decimate to roughly TARGET_SR (simple low-pass by box filter). */
+const firCache = new Map();
+function lowpassTaps(factor, taps = 31) {
+  if (firCache.has(factor)) return firCache.get(factor);
+  const fc = 0.42 / factor; // cutoff as fraction of input sample rate (just under new Nyquist)
+  const h = new Float32Array(taps);
+  const M = (taps - 1) / 2;
+  let sum = 0;
+  for (let i = 0; i < taps; i++) {
+    const x = i - M;
+    const sinc = x === 0 ? 2 * fc : Math.sin(2 * Math.PI * fc * x) / (Math.PI * x);
+    const w = 0.54 - 0.46 * Math.cos((2 * Math.PI * i) / (taps - 1));
+    h[i] = sinc * w;
+    sum += h[i];
+  }
+  for (let i = 0; i < taps; i++) h[i] /= sum;
+  firCache.set(factor, h);
+  return h;
+}
+
+/** Anti-aliased decimation to roughly TARGET_SR (windowed-sinc FIR low-pass). */
 export function downsample(input, sr) {
   const factor = Math.max(1, Math.round(sr / TARGET_SR));
   if (factor === 1) return { data: input, sr };
+  const h = lowpassTaps(factor);
+  const T = h.length, M = (T - 1) >> 1;
   const n = Math.floor(input.length / factor);
   const out = new Float32Array(n);
+  const L = input.length;
   for (let i = 0; i < n; i++) {
+    const c = i * factor;
     let s = 0;
-    const o = i * factor;
-    for (let k = 0; k < factor; k++) s += input[o + k];
-    out[i] = s / factor;
+    for (let k = 0; k < T; k++) {
+      const j = c + k - M;
+      if (j >= 0 && j < L) s += h[k] * input[j];
+    }
+    out[i] = s;
   }
   return { data: out, sr: sr / factor };
 }
@@ -29,7 +54,7 @@ export function rmsDb(buf) {
  * YIN fundamental-frequency estimator.
  * Returns { f0, clarity } where f0 = 0 when the frame is unvoiced.
  */
-export function yin(buf, sr, minF = 60, maxF = 500, threshold = 0.15) {
+export function yin(buf, sr, minF = 60, maxF = 500, threshold = 0.2) {
   const W = Math.floor(buf.length / 2);
   const tauMin = Math.max(2, Math.floor(sr / maxF));
   const tauMax = Math.min(Math.floor(sr / minF), W - 1);
@@ -58,7 +83,14 @@ export function yin(buf, sr, minF = 60, maxF = 500, threshold = 0.15) {
       break;
     }
   }
-  if (tau < 0) return { f0: 0, clarity: 0 };
+  if (tau < 0) {
+    // No dip under the threshold: accept the global minimum if it is still reasonably periodic
+    // (real phone-mic speech is noisier than textbook signals).
+    let best = tauMin;
+    for (let t = tauMin + 1; t <= tauMax; t++) if (c[t] < c[best]) best = t;
+    if (c[best] < 0.38) tau = best;
+    else return { f0: 0, clarity: 1 - c[best] };
+  }
   // parabolic interpolation
   const a = c[tau - 1], b = c[tau], e = c[tau + 1];
   const denom = a + e - 2 * b;
