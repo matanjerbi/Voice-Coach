@@ -36,8 +36,8 @@ export class MicMeter {
       this.pending = false;
       const f = this.last;
       if (!f) return;
-      // map -80..-10 dB to 0..100%
-      const pct = (db) => Math.max(0, Math.min(100, ((db + 80) / 70) * 100));
+      // map -95..-10 dB to 0..100%
+      const pct = (db) => Math.max(0, Math.min(100, ((db + 95) / 85) * 100));
       this.bar.style.width = pct(f.db) + '%';
       if (f.floor != null) this.thr.style.right = pct(f.floor + (f.margin ?? 10)) + '%';
       const speaking = performance.now() - this.lastSpeechAt < 400;

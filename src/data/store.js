@@ -17,7 +17,7 @@ function write(k, v) {
 export const DEFAULT_SETTINGS = {
   haptics: { rising: true, fast: true, filler: true, trailing: false },
   sensitivity: 1.0,
-  vadMargin: 10,
+  vadMargin: 8,
 };
 
 export const store = {

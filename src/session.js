@@ -29,6 +29,10 @@ export async function startListening({ record = false, vadMargin, onFrame, onPhr
   }
   const t0 = performance.now();
   return {
+    /** Close the phrase in progress right now (e.g. when the user taps "next"). */
+    flush() {
+      analyzer && analyzer.flush();
+    },
     async stop() {
       analyzer && analyzer.flush();
       const blob = await engine.stop();

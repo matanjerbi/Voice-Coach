@@ -24,6 +24,8 @@ export class Analyzer {
   }
 
   process(frame, sr) {
+    // Voice-band loudness drives speech detection; full-band loudness (incl. "sss" hiss) is exposed too.
+    const dbFull = rmsDb(frame);
     const { data, sr: dsr } = downsample(frame, sr);
     const db = rmsDb(data);
     const t = this.t;
@@ -38,7 +40,7 @@ export class Analyzer {
     if (db < this.floor) this.floor = this.floor * 0.8 + db * 0.2;
     else this.floor += 0.004;
 
-    const speech = db > this.floor + this.vadMargin && db > -70;
+    const speech = db > this.floor + this.vadMargin && db > -100;
     let f0 = 0;
     let coeffs = null;
     if (speech) {
@@ -62,7 +64,7 @@ export class Analyzer {
       coeffs = mfcc(data, dsr);
     }
 
-    const fr = { t, db, f0, speech, floor: this.floor, margin: this.vadMargin, mfcc: coeffs };
+    const fr = { t, db, dbFull, f0, speech, floor: this.floor, margin: this.vadMargin, mfcc: coeffs };
     this.onFrame && this.onFrame(fr);
 
     if (speech) {
