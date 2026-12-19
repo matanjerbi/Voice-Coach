@@ -24,6 +24,25 @@ jobs:
           distribution: temurin
           java-version: 21
 
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Use Google's Maven Central mirror (avoids 429 rate limits)
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/mirror.gradle <<'GRADLE'
+          def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          def swap = { repos ->
+            repos.all { r ->
+              if (r instanceof MavenArtifactRepository && r.url.toString().startsWith('https://repo.maven.apache.org')) r.url = mirror
+            }
+          }
+          settingsEvaluated { s -> swap(s.pluginManagement.repositories) }
+          allprojects { p ->
+            swap(p.buildscript.repositories)
+            swap(p.repositories)
+          }
+          GRADLE
+
       - name: Install, test & build web app
         run: |
           npm ci
