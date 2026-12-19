@@ -407,12 +407,13 @@ const RUNNERS = {
     area.innerHTML = `
       <section class="card readtext">${esc(text).replace(/‖/g, '<span class="pmark">‖</span>')}</section>
       <p class="center">הפסקות טובות: <b id="pc">0</b> / ${markers}</p>
+      <p class="center pausefb" id="pfb">&nbsp;</p>
       <button class="big" id="go">▶ התחל</button>`;
     $('#go').onclick = async () => {
       if (ctx.session) {
         ctx.session.flush();
         if (!phrases.length) return abort(ctx, 'לא זוהה דיבור. נסה לדבר קצת יותר חזק.');
-        const good = pauses.filter((s) => s >= 0.45 && s <= 2.2).length;
+        const good = pauses.filter((s) => s >= 0.4 && s <= 2.5).length;
         const fillers = phrases.reduce((a, p) => a + p.fillers, 0);
         const score = Math.min(1, good / markers) * 100 - fillers * 8 - Math.max(0, good - markers - 2) * 5;
         return finish(ctx, score, `<section class="card"><p>עשית <b>${good}</b> הפסקות מכוונות מתוך ${markers}${fillers ? `, ו-${fillers} "אממ"` : ''}.</p>
@@ -422,7 +423,13 @@ const RUNNERS = {
         onPhrase: (p) => phrases.push(p),
         onPause: (s) => {
           pauses.push(s);
-          $('#pc').textContent = pauses.filter((x) => x >= 0.45 && x <= 2.2).length;
+          $('#pc').textContent = pauses.filter((x) => x >= 0.4 && x <= 2.5).length;
+          const ok = s >= 0.4 && s <= 2.5;
+          $('#pfb').innerHTML = ok
+            ? `<span class="good">⏸ הפסקה של ${s.toFixed(1)} שנ' ✓</span>`
+            : s < 0.4 ? `<span class="mid">הפסקה קצרה (${s.toFixed(1)} שנ'). תעצור עוד רגע</span>`
+              : `<span class="mid">הפסקה ארוכה מדי (${s.toFixed(1)} שנ')</span>`;
+          if (ok) tap();
         },
       }))) return;
       $('#go').textContent = '■ סיימתי';

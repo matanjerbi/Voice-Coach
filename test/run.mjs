@@ -126,5 +126,19 @@ for (const amp of [0.25, 0.03]) {
   check(`rough voice amp=${amp}: voiced & phrases`, fr > 0 && vo / fr > 0.6 && ph.length === 2, `speech=${fr} voiced=${(vo / Math.max(1, fr) * 100).toFixed(0)}% phrases=${ph.length} f0=${ph.map((p) => p.medHz.toFixed(0))}`);
 }
 
+// 8. Pauses in a noisy room (fan/AC hum + hiss only ~15 dB under the voice)
+{
+  const parts = [silence(0.8)];
+  for (let k = 0; k < 5; k++) { parts.push(voice({ dur: 1.4, f0: (x) => 125 - 15 * x })); parts.push(silence(0.7)); }
+  const sig = concat(parts);
+  for (let i = 0; i < sig.length; i++) {
+    const t = i / SR;
+    sig[i] += 0.006 * rnd() + 0.006 * Math.sin(2 * Math.PI * 100 * t) * (1 + 0.5 * Math.sin(t * 3)) + 0.004 * Math.sin(2 * Math.PI * 7 * t) * rnd();
+  }
+  const { pauses: ps, phrases: ph } = run(sig);
+  const good = ps.filter((s) => s >= 0.45 && s <= 2.2).length;
+  check('pauses detected in noisy room', good >= 4, `good=${good} pauses=${JSON.stringify(ps.map((p) => +p.toFixed(2)))} phrases=${ph.length}`);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

@@ -32,7 +32,7 @@ export function summarize(phrases, pauses = [], profile = null) {
   const rate = phrases.reduce((a, p) => a + p.syll, 0) / speakTime;
   const fillers = phrases.reduce((a, p) => a + p.fillers, 0);
   const fillersPerMin = fillers / totalMin;
-  const goodPauses = pauses.filter((s) => s >= 0.5 && s <= 2.2).length;
+  const goodPauses = pauses.filter((s) => s >= 0.4 && s <= 2.5).length;
   const pausesPerMin = goodPauses / totalMin;
   const trailing = phrases.filter((p) => p.trailing).length / n;
   const medHz = median(phrases.map((p) => p.medHz));

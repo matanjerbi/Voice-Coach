@@ -24,7 +24,7 @@ export class MicEngine {
       audio: {
         echoCancellation: false,
         noiseSuppression: false,
-        autoGainControl: true,
+        autoGainControl: false,
         channelCount: 1,
       },
     });

@@ -21,6 +21,7 @@ export class Analyzer {
     this.prevF0 = 0;
     this.f0Hist = [];
     this.totalSpeech = 0;
+    this.speechLevel = null;
   }
 
   process(frame, sr) {
@@ -40,11 +41,19 @@ export class Analyzer {
     if (db < this.floor) this.floor = this.floor * 0.8 + db * 0.2;
     else this.floor += 0.004;
 
-    const speech = db > this.floor + this.vadMargin && db > -100;
+    // Threshold adapts to how loud the user's voice is above the room: in a noisy room
+    // (small gap between voice and noise) it drops so speech and pauses are still told apart.
+    let thr = this.floor + this.vadMargin;
+    if (this.speechLevel !== null) {
+      const gap = this.speechLevel - this.floor;
+      thr = Math.min(thr, this.floor + Math.max(3, gap * 0.45));
+    }
+    const loudEnough = db > thr;
+
     let f0 = 0;
     let coeffs = null;
-    if (speech) {
-      const p = yin(data, dsr, 60, 450, 0.15);
+    if (db > this.floor + 3) {
+      const p = yin(data, dsr, 60, 450, 0.2);
       if (p.f0 > 0 && p.clarity > 0.6) {
         f0 = p.f0;
         // octave-jump correction against recent pitch
@@ -62,7 +71,12 @@ export class Analyzer {
     if (f0) {
       this.prevF0 = f0;
       coeffs = mfcc(data, dsr);
+      this.speechLevel = this.speechLevel === null ? db : this.speechLevel * 0.97 + db * 0.03;
     }
+    // Speech = loud enough, or clearly voiced; but an unvoiced frame far below the user's
+    // usual speaking level is treated as a pause (room noise, breath, reverb tail).
+    const dropped = !f0 && this.speechLevel !== null && db < this.speechLevel - 15;
+    const speech = (loudEnough || (f0 > 0 && db > this.floor + 4)) && !dropped;
 
     const fr = { t, db, dbFull, f0, speech, floor: this.floor, margin: this.vadMargin, mfcc: coeffs };
     this.onFrame && this.onFrame(fr);
